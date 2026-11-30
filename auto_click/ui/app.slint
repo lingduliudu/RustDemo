@@ -5,6 +5,8 @@ export component App inherits Window {
     icon: @image-url("../app.ico");
     width: 320px;
     height: 330px;
+    out property <length> win-w: self.width;
+    out property <length> win-h: self.height;
     background: #1a1a1e;
     in-out property <bool> running: false;
     in-out property <[string]> keys: ["a", "s", "d"];

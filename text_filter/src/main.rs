@@ -1,9 +1,9 @@
 #![windows_subsystem = "windows"]
+use display_info::DisplayInfo;
 use slint::{ModelRc, VecModel};
 use std::fs;
 use std::path::PathBuf;
 use std::sync::Arc;
-
 slint::include_modules!();
 
 #[derive(Clone, Debug)]
@@ -99,6 +99,18 @@ fn main() -> anyhow::Result<()> {
         });
     }
 
+    // 设置居中
+    let win_w = app.get_win_w();
+    let win_h = app.get_win_h();
+
+    let screen = DisplayInfo::all().unwrap();
+    let main = screen.iter().find(|d| d.is_primary).unwrap_or(&screen[0]);
+    let screen_w = main.width as f32 / main.scale_factor as f32;
+    let screen_h = main.height as f32 / main.scale_factor as f32;
+
+    let x = (screen_w - win_w) / 2.0;
+    let y = (screen_h - win_h) / 2.0;
+    app.window().set_position(slint::LogicalPosition::new(x, y));
     app.run()?;
     Ok(())
 }

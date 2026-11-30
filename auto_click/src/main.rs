@@ -1,6 +1,7 @@
 // Release 下用 Windows 子系统: 双击 exe 只弹 GUI, 不弹黑框控制台
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 slint::include_modules!();
+use display_info::DisplayInfo;
 use std::collections::HashMap;
 use std::sync::{
     Arc, Mutex, OnceLock,
@@ -92,11 +93,7 @@ fn send_click(c: char) {
 }
 fn main() -> Result<(), slint::PlatformError> {
     let ui = App::new()?;
-    let keys = Arc::new(Mutex::new(vec![
-        Some('a'),
-        Some('s'),
-        Some('d'),
-    ]));
+    let keys = Arc::new(Mutex::new(vec![Some('a'), Some('s'), Some('d')]));
     let held: Arc<Mutex<HashMap<char, bool>>> = Arc::new(Mutex::new(HashMap::new()));
     let running = Arc::new(AtomicBool::new(false));
     HOOK_STATE
@@ -178,5 +175,17 @@ fn main() -> Result<(), slint::PlatformError> {
             }
         });
     });
+    // 设置居中
+    let win_w = ui.get_win_w();
+    let win_h = ui.get_win_h();
+
+    let screen = DisplayInfo::all().unwrap();
+    let main = screen.iter().find(|d| d.is_primary).unwrap_or(&screen[0]);
+    let screen_w = main.width as f32 / main.scale_factor as f32;
+    let screen_h = main.height as f32 / main.scale_factor as f32;
+
+    let x = (screen_w - win_w) / 2.0;
+    let y = (screen_h - win_h) / 2.0;
+    ui.window().set_position(slint::LogicalPosition::new(x, y));
     ui.run()
 }

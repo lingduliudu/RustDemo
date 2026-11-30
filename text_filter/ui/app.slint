@@ -9,6 +9,8 @@ export component App inherits Window {
     title: "Code 搜索";
     min-width: 560px;
     min-height: 380px;
+    out property <length> win-w: self.min-width;
+    out property <length> win-h: self.min-height;
 	icon: @image-url("../app.png");
     in property <[RowData]> results;
     in property <string> status;
