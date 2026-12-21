@@ -31,7 +31,8 @@ fn main() -> eframe::Result<()> {
     let native_options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_icon(transparent_icon) // 关键
-            .with_inner_size([800.0, 600.0]),
+            .with_inner_size([800.0, 600.0])
+            .with_transparent(true),
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
