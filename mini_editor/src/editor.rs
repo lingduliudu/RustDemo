@@ -1,7 +1,7 @@
 use crate::file_io::{get_startup_file, try_load_file};
 use crate::formatter::format_code;
 use eframe::egui;
-use egui::text::{CCursor, CCursorRange};
+use egui::text::{ByteIndex, CCursor, CCursorRange, LayoutJob};
 use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
@@ -13,14 +13,7 @@ const EDITOR_LEFT_PADDING: f32 = 0.0;
 const SYNTAX_HIGHLIGHT_LIMIT_BYTES: usize = 512 * 1024;
 
 fn shortcut_bar_frame() -> egui::Frame {
-    egui::Frame::new()
-        .fill(egui::Color32::from_rgb(250, 251, 252))
-        .stroke(egui::Stroke::new(
-            1.0,
-            egui::Color32::from_rgb(229, 232, 236),
-        ))
-        .corner_radius(egui::CornerRadius::same(0))
-        .inner_margin(egui::Margin::symmetric(8, 3))
+    egui::Frame::new().fill(egui::Color32::from_rgb(250, 251, 252)).stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(229, 232, 236))).corner_radius(egui::CornerRadius::same(0)).inner_margin(egui::Margin::symmetric(8, 3))
 }
 
 pub struct MiniEditor {
@@ -35,6 +28,7 @@ pub struct MiniEditor {
     search_query: String,
     search_bar_open: bool,
     search_match_index: usize,
+    search_match_navigation_started: bool,
     replace_query: String,
     replace_bar_open: bool,
     goto_line_query: String,
@@ -64,6 +58,7 @@ impl MiniEditor {
             search_query: String::new(),
             search_bar_open: false,
             search_match_index: 0,
+            search_match_navigation_started: false,
             replace_query: String::new(),
             replace_bar_open: false,
             goto_line_query: String::new(),
@@ -118,10 +113,7 @@ impl MiniEditor {
                 return egui::Image::from_texture(egui::load::SizedTexture::new(egui::TextureId::default(), egui::vec2(16.0, 16.0)));
             }
         };
-        egui::Image::from_texture(egui::load::SizedTexture::new(
-            handle.id(),
-            egui::vec2(16.0, 16.0),
-        ))
+        egui::Image::from_texture(egui::load::SizedTexture::new(handle.id(), egui::vec2(16.0, 16.0)))
     }
 
     fn do_format(&mut self, ctx: &egui::Context) {
@@ -173,6 +165,47 @@ fn find_line_range(text: &str, byte_pos: usize) -> (usize, usize) {
 }
 fn line_count(text: &str) -> usize {
     text.split('\n').count().max(1)
+}
+
+fn highlight_search_matches(job: &mut LayoutJob, matches: &[(usize, usize)], active_match_index: usize) {
+    if matches.is_empty() {
+        return;
+    }
+
+    let mut highlighted_sections = Vec::new();
+    for section in job.sections.drain(..) {
+        let section_start = section.byte_range.start.0;
+        let section_end = section.byte_range.end.0;
+        let first_match = matches.partition_point(|(_, end)| *end <= section_start);
+        let mut boundaries = vec![section_start, section_end];
+        for &(start, end) in matches.iter().skip(first_match).take_while(|(start, _)| *start < section_end) {
+            boundaries.push(start.max(section_start));
+            boundaries.push(end.min(section_end));
+        }
+        boundaries.sort_unstable();
+        boundaries.dedup();
+
+        let mut match_index = first_match;
+        for range in boundaries.windows(2) {
+            let (start, end) = (range[0], range[1]);
+            if start == end {
+                continue;
+            }
+            while matches.get(match_index).is_some_and(|(_, match_end)| *match_end <= start) {
+                match_index += 1;
+            }
+
+            let mut split_section = section.clone();
+            split_section.byte_range = ByteIndex(start)..ByteIndex(end);
+            if let Some(&(match_start, match_end)) = matches.get(match_index) {
+                if match_start <= start && end <= match_end {
+                    split_section.format.background = if match_index == active_match_index { egui::Color32::from_rgb(255, 190, 90) } else { egui::Color32::from_rgb(255, 230, 130) };
+                }
+            }
+            highlighted_sections.push(split_section);
+        }
+    }
+    job.sections = highlighted_sections;
 }
 
 // 编译期内嵌 PNG 字节，用 image crate 解码为 ColorImage，
@@ -298,8 +331,27 @@ impl eframe::App for MiniEditor {
 
         // 拖拽文件
         let dropped = ctx.input(|input| if !input.raw.dropped_files.is_empty() { Some(input.raw.dropped_files[0].path().to_path_buf()) } else { None });
+        let find_input_id = egui::Id::new("find_input");
+        let replace_input_id = egui::Id::new("replace_input");
+        let focused_id = ctx.memory(|memory| memory.focused());
+        let search_bar_open = self.search_bar_open;
+        let replace_bar_open = self.replace_bar_open;
         // 快捷键状态 - Alt+F 需要同时吃掉按键和文本事件，否则会输入 f
-        let (ctrl_s, ctrl_d, ctrl_f, ctrl_h, ctrl_w, ctrl_l, ctrl_t, ctrl_o, alt_f) = ctx.input_mut(|i| {
+        let (ctrl_s, ctrl_d, ctrl_f, ctrl_h, ctrl_w, ctrl_l, ctrl_t, ctrl_o, alt_f, enter_search_focus) = ctx.input_mut(|i| {
+            let enter_search_focus = if i.key_pressed(egui::Key::Enter) {
+                if search_bar_open && focused_id == Some(find_input_id) {
+                    Some(find_input_id)
+                } else if replace_bar_open && focused_id == Some(replace_input_id) {
+                    Some(replace_input_id)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if enter_search_focus.is_some() {
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Enter);
+            }
             let mut alt_f_triggered = false;
             if i.consume_key(egui::Modifiers::ALT, egui::Key::F) {
                 alt_f_triggered = true;
@@ -323,7 +375,7 @@ impl eframe::App for MiniEditor {
             let ctrl_l = i.consume_key(egui::Modifiers::CTRL, egui::Key::L);
             let ctrl_t = i.consume_key(egui::Modifiers::CTRL, egui::Key::T);
             let ctrl_o = i.consume_key(egui::Modifiers::CTRL, egui::Key::O);
-            (ctrl_s, ctrl_d, ctrl_f, ctrl_h, ctrl_w, ctrl_l, ctrl_t, ctrl_o, alt_f_triggered)
+            (ctrl_s, ctrl_d, ctrl_f, ctrl_h, ctrl_w, ctrl_l, ctrl_t, ctrl_o, alt_f_triggered, enter_search_focus)
         });
 
         if ctrl_f {
@@ -337,6 +389,7 @@ impl eframe::App for MiniEditor {
                 self.search_query.clear();
                 self.replace_query.clear();
                 self.search_match_index = 0;
+                self.search_match_navigation_started = false;
                 ctx.memory_mut(|memory| memory.request_focus(egui::Id::new("find_input")));
             }
         }
@@ -352,6 +405,7 @@ impl eframe::App for MiniEditor {
                 self.search_query.clear();
                 self.replace_query.clear();
                 self.search_match_index = 0;
+                self.search_match_navigation_started = false;
                 ctx.memory_mut(|memory| memory.request_focus(egui::Id::new("find_input")));
             }
         }
@@ -369,11 +423,7 @@ impl eframe::App for MiniEditor {
         }
         if ctrl_t {
             self.always_on_top = !self.always_on_top;
-            let level = if self.always_on_top {
-                egui::WindowLevel::AlwaysOnTop
-            } else {
-                egui::WindowLevel::Normal
-            };
+            let level = if self.always_on_top { egui::WindowLevel::AlwaysOnTop } else { egui::WindowLevel::Normal };
             ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
         }
         if ctrl_o {
@@ -392,6 +442,7 @@ impl eframe::App for MiniEditor {
         }
 
         let mut find_action: Option<i32> = None;
+        let mut keep_search_focus = enter_search_focus;
 
         if let Some(dropped) = dropped {
             self.load_from_path(&ctx, dropped);
@@ -436,9 +487,7 @@ impl eframe::App for MiniEditor {
                         let response = ui.add_sized(egui::vec2(220.0, CONTROL_HEIGHT), egui::TextEdit::singleline(&mut self.search_query).id(egui::Id::new("find_input")).hint_text("查找"));
                         if response.changed() {
                             find_action = Some(0);
-                        }
-                        if response.has_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)) {
-                            find_action = Some(1);
+                            self.search_match_navigation_started = false;
                         }
 
                         matches = find_matches(&self.code, &self.search_query);
@@ -447,13 +496,25 @@ impl eframe::App for MiniEditor {
                         } else {
                             self.search_match_index %= matches.len();
                         }
-                        if ui.add_enabled(!matches.is_empty(), egui::Button::new(self.icon_image("previous_32.png")).min_size(egui::vec2(24.0, CONTROL_HEIGHT)).fill(egui::Color32::TRANSPARENT).frame(false)).on_hover_text("上一个匹配项").clicked() {
-                            find_action = Some(-1);
-                            ctx.memory_mut(|memory| memory.request_focus(egui::Id::new("find_input")));
+                        let previous_button = ui.add(egui::Button::new(self.icon_image("previous_32.png").tint(if matches.is_empty() { egui::Color32::GRAY } else { egui::Color32::WHITE })).min_size(egui::vec2(24.0, CONTROL_HEIGHT)).fill(egui::Color32::TRANSPARENT).frame(false)).on_hover_text("上一个匹配项");
+                        if previous_button.clicked() {
+                            if matches.is_empty() {
+                                keep_search_focus = Some(previous_button.id);
+                            } else {
+                                find_action = Some(-1);
+                                self.search_match_navigation_started = true;
+                                ctx.memory_mut(|memory| memory.request_focus(egui::Id::new("find_input")));
+                            }
                         }
-                        if ui.add_enabled(!matches.is_empty(), egui::Button::new(self.icon_image("next_32.png")).min_size(egui::vec2(24.0, CONTROL_HEIGHT)).fill(egui::Color32::TRANSPARENT).frame(false)).on_hover_text("下一个匹配项").clicked() {
-                            find_action = Some(1);
-                            ctx.memory_mut(|memory| memory.request_focus(egui::Id::new("find_input")));
+                        let next_button = ui.add(egui::Button::new(self.icon_image("next_32.png").tint(if matches.is_empty() { egui::Color32::GRAY } else { egui::Color32::WHITE })).min_size(egui::vec2(24.0, CONTROL_HEIGHT)).fill(egui::Color32::TRANSPARENT).frame(false)).on_hover_text("下一个匹配项");
+                        if next_button.clicked() {
+                            if matches.is_empty() {
+                                keep_search_focus = Some(next_button.id);
+                            } else {
+                                find_action = Some(if self.search_match_navigation_started { 1 } else { 2 });
+                                self.search_match_navigation_started = true;
+                                ctx.memory_mut(|memory| memory.request_focus(egui::Id::new("find_input")));
+                            }
                         }
 
                         if ui.add(egui::Button::new(self.icon_image("cancel_32.png")).min_size(egui::vec2(24.0, CONTROL_HEIGHT)).fill(egui::Color32::TRANSPARENT).frame(false)).on_hover_text("关闭查找").clicked() || ui.input(|input| input.key_pressed(egui::Key::Escape)) {
@@ -468,29 +529,41 @@ impl eframe::App for MiniEditor {
                         ui.add_space(2.0);
                         ui.horizontal(|ui| {
                             ui.add_sized(egui::vec2(220.0, CONTROL_HEIGHT), egui::TextEdit::singleline(&mut self.replace_query).id(egui::Id::new("replace_input")).hint_text("替换为"));
-                            if ui.add_enabled(!matches.is_empty(), egui::Button::new(self.icon_image("replace_32.png")).min_size(egui::vec2(24.0, CONTROL_HEIGHT)).fill(egui::Color32::TRANSPARENT).frame(false)).on_hover_text("替换").clicked() {
-                                let match_index = self.search_match_index.min(matches.len() - 1);
-                                let (start, end) = matches[match_index];
-                                self.code.replace_range(start..end, &self.replace_query);
-                                self.cached_line_count = line_count(&self.code);
-                                matches = find_matches(&self.code, &self.search_query);
+                            let replace_button = ui.add(egui::Button::new(self.icon_image("replace_32.png").tint(if matches.is_empty() { egui::Color32::GRAY } else { egui::Color32::WHITE })).min_size(egui::vec2(24.0, CONTROL_HEIGHT)).fill(egui::Color32::TRANSPARENT).frame(false)).on_hover_text("替换");
+                            if replace_button.clicked() {
                                 if matches.is_empty() {
-                                    self.search_match_index = 0;
+                                    keep_search_focus = Some(replace_button.id);
                                 } else {
-                                    self.search_match_index = (match_index + matches.len() - 1) % matches.len();
-                                    find_action = Some(1);
+                                    let match_index = self.search_match_index.min(matches.len() - 1);
+                                    let (start, end) = matches[match_index];
+                                    self.code.replace_range(start..end, &self.replace_query);
+                                    self.cached_line_count = line_count(&self.code);
+                                    matches = find_matches(&self.code, &self.search_query);
+                                    if matches.is_empty() {
+                                        self.search_match_index = 0;
+                                    } else {
+                                        self.search_match_index = (match_index + matches.len() - 1) % matches.len();
+                                        find_action = Some(1);
+                                        self.search_match_navigation_started = true;
+                                    }
+                                    ctx.memory_mut(|memory| memory.request_focus(egui::Id::new("replace_input")));
                                 }
-                                ctx.memory_mut(|memory| memory.request_focus(egui::Id::new("replace_input")));
                             }
-                            if ui.add_enabled(!matches.is_empty(), egui::Button::new(self.icon_image("replace_all_32.png")).min_size(egui::vec2(24.0, CONTROL_HEIGHT)).fill(egui::Color32::TRANSPARENT).frame(false)).on_hover_text("全部替换").clicked() {
-                                let count = matches.len();
-                                self.code = self.code.replace(&self.search_query, &self.replace_query);
-                                self.cached_line_count = line_count(&self.code);
-                                matches = find_matches(&self.code, &self.search_query);
-                                self.search_match_index = 0;
-                                find_action = Some(0);
-                                self.set_status_with_time(format!("已替换 {} 处", count), ctx.input(|input| input.time));
-                                ctx.memory_mut(|memory| memory.request_focus(egui::Id::new("replace_input")));
+                            let replace_all_button = ui.add(egui::Button::new(self.icon_image("replace_all_32.png").tint(if matches.is_empty() { egui::Color32::GRAY } else { egui::Color32::WHITE })).min_size(egui::vec2(24.0, CONTROL_HEIGHT)).fill(egui::Color32::TRANSPARENT).frame(false)).on_hover_text("全部替换");
+                            if replace_all_button.clicked() {
+                                if matches.is_empty() {
+                                    keep_search_focus = Some(replace_all_button.id);
+                                } else {
+                                    let count = matches.len();
+                                    self.code = self.code.replace(&self.search_query, &self.replace_query);
+                                    self.cached_line_count = line_count(&self.code);
+                                    matches = find_matches(&self.code, &self.search_query);
+                                    self.search_match_index = 0;
+                                    self.search_match_navigation_started = false;
+                                    find_action = Some(0);
+                                    self.set_status_with_time(format!("已替换 {} 处", count), ctx.input(|input| input.time));
+                                    ctx.memory_mut(|memory| memory.request_focus(egui::Id::new("replace_input")));
+                                }
                             }
                         });
                     }
@@ -558,26 +631,9 @@ impl eframe::App for MiniEditor {
                 shortcut_bar_frame().show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     ui.horizontal(|ui| {
-                        ui.add_sized(
-                            egui::vec2(220.0, CONTROL_HEIGHT),
-                            egui::Slider::new(&mut self.window_opacity, 0.2..=1.0)
-                                .show_value(false),
-                        );
-                        ui.label(
-                            egui::RichText::new(format!("{:.0}%", self.window_opacity * 100.0))
-                                .size(12.0),
-                        );
-                        if ui
-                            .add(
-                                egui::Button::new(self.icon_image("cancel_32.png"))
-                                    .min_size(egui::vec2(24.0, CONTROL_HEIGHT))
-                                    .fill(egui::Color32::TRANSPARENT)
-                                    .frame(false),
-                            )
-                            .on_hover_text("关闭透明度调整")
-                            .clicked()
-                            || ui.input(|input| input.key_pressed(egui::Key::Escape))
-                        {
+                        ui.add_sized(egui::vec2(220.0, CONTROL_HEIGHT), egui::Slider::new(&mut self.window_opacity, 0.2..=1.0).show_value(false));
+                        ui.label(egui::RichText::new(format!("{:.0}%", self.window_opacity * 100.0)).size(12.0));
+                        if ui.add(egui::Button::new(self.icon_image("cancel_32.png")).min_size(egui::vec2(24.0, CONTROL_HEIGHT)).fill(egui::Color32::TRANSPARENT).frame(false)).on_hover_text("关闭透明度调整").clicked() || ui.input(|input| input.key_pressed(egui::Key::Escape)) {
                             close_opacity_bar = true;
                         }
                     });
@@ -601,7 +657,7 @@ impl eframe::App for MiniEditor {
                     self.search_match_index = 0;
                 } else if action < 0 {
                     self.search_match_index = if self.search_match_index == 0 { matches.len() - 1 } else { self.search_match_index - 1 };
-                } else {
+                } else if action == 1 {
                     self.search_match_index = (self.search_match_index + 1) % matches.len();
                 }
                 Some(matches[self.search_match_index])
@@ -631,6 +687,8 @@ impl eframe::App for MiniEditor {
                         let mut layouter = {
                             let theme = self.theme.clone();
                             let language = syntax_language_for_path(self.file_path.as_deref());
+                            let search_matches = if self.search_bar_open { matches.clone() } else { Vec::new() };
+                            let active_match_index = self.search_match_index;
                             move |ui: &egui::Ui, text: &dyn egui::TextBuffer, _wrap_width: f32| {
                                 let mut job = if highlight_syntax {
                                     egui_extras::syntax_highlighting::highlight(ui.ctx(), &ui.ctx().style_of(egui::Theme::Light), &theme, text.as_str(), language)
@@ -647,6 +705,7 @@ impl eframe::App for MiniEditor {
                                     );
                                     job
                                 };
+                                highlight_search_matches(&mut job, &search_matches, active_match_index);
                                 for section in &mut job.sections {
                                     section.format.font_id.size = EDITOR_FONT_SIZE;
                                 }
@@ -701,23 +760,25 @@ impl eframe::App for MiniEditor {
                         let adjusted_gutter = egui::Rect::from_min_size(egui::pos2(gutter_rect.min.x, output.galley_pos.y), egui::vec2(gutter_width, self.last_content_height));
                         draw_active_line(&ctx, ui, adjusted_gutter, output);
                         draw_line_numbers(&ctx, ui, adjusted_gutter, output, count, &editor_font);
-                        if let Some((start, end)) = find_target {
+                        if let Some((start, end)) = find_target.filter(|_| find_action != Some(0)) {
                             let start_char = self.code[..start].chars().count();
                             let end_char = self.code[..end].chars().count();
                             let editor_id = egui::Id::new("code_editor");
                             if let Some(mut state) = egui::TextEdit::load_state(&ctx, editor_id) {
                                 state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(start_char), CCursor::new(end_char))));
                                 state.store(&ctx, editor_id);
-                                if find_action != Some(0) {
+                                if keep_search_focus.is_none() {
                                     output.response.request_focus();
                                 }
                                 if let Some(row) = output.galley.rows.get(output.galley.layout_from_cursor(CCursor::new(start_char)).row) {
                                     let row_rect = row.rect().translate(output.galley_pos.to_vec2());
-                                    ui.scroll_to_rect(row_rect, Some(egui::Align::Center));
+                                    if keep_search_focus.is_none() {
+                                        ui.scroll_to_rect(row_rect, Some(egui::Align::Center));
+                                    }
                                 }
                             }
                         }
-                        if ui.memory(|memory| memory.focused().is_none()) {
+                        if ui.memory(|memory| memory.focused().is_none()) && keep_search_focus.is_none() {
                             output.response.request_focus();
                         }
                         if let Some(target_char) = goto_target {
@@ -742,6 +803,9 @@ impl eframe::App for MiniEditor {
                 });
             });
         });
+        if let Some(focus_id) = keep_search_focus {
+            ctx.memory_mut(|memory| memory.request_focus(focus_id));
+        }
         self.update_window_title(&ctx);
     }
 }
@@ -773,5 +837,25 @@ fn delete_current_line(ctx: &egui::Context, code: &mut String, output: &egui::te
             state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(new_cursor))));
             state.store(ctx, id);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn highlights_every_search_match_and_marks_the_active_one() {
+        let text = "内容 needle 内容 needle";
+        let mut job = LayoutJob::simple(text.to_owned(), egui::FontId::default(), egui::Color32::WHITE, f32::INFINITY);
+        let matches = find_matches(text, "needle");
+
+        highlight_search_matches(&mut job, &matches, 1);
+
+        assert_eq!(job.text, text);
+        assert_eq!(job.format_at_byte(ByteIndex(matches[0].0)).background, egui::Color32::from_rgb(255, 230, 130));
+        assert_eq!(job.format_at_byte(ByteIndex(matches[1].0)).background, egui::Color32::from_rgb(255, 190, 90));
+        assert_eq!(job.format_at_byte(ByteIndex(0)).background, egui::Color32::TRANSPARENT);
+        job.debug_sanity_check();
     }
 }
