@@ -22,7 +22,6 @@ pub struct MiniEditor {
     file_path: Option<PathBuf>,
     window_title: String,
     theme: egui_extras::syntax_highlighting::CodeTheme,
-    last_content_height: f32,
     cached_line_count: usize,
     status_msg: Option<(String, f64)>, // (消息, 过期时间戳)
     search_query: String,
@@ -52,7 +51,6 @@ impl MiniEditor {
             file_path,
             window_title: title,
             theme: egui_extras::syntax_highlighting::CodeTheme::from_memory(&ctx, &ctx.style_of(egui::Theme::Light)),
-            last_content_height: 200.0,
             cached_line_count,
             status_msg: None,
             search_query: String::new(),
@@ -665,142 +663,140 @@ impl eframe::App for MiniEditor {
                 None
             };
 
-            egui::ScrollArea::vertical().scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded).id_salt("editor_outer_scroll").auto_shrink([false, false]).show(ui, |ui| {
-                ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-                let count = self.cached_line_count;
-                let max_digits = count.to_string().len().max(2);
-                // 0.36 获取字体宽度方式
-                let char_width = ui.fonts_mut(|fonts| fonts.glyph_width(&editor_font, '0'));
-                let gutter_width = (max_digits as f32 * char_width + GUTTER_RIGHT_PADDING + 8.0).max(44.0);
+            let editor_height = ui.available_height();
+            ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+            let count = self.cached_line_count;
+            let max_digits = count.to_string().len().max(2);
+            // 0.36 获取字体宽度方式
+            let char_width = ui.fonts_mut(|fonts| fonts.glyph_width(&editor_font, '0'));
+            let gutter_width = (max_digits as f32 * char_width + GUTTER_RIGHT_PADDING + 8.0).max(44.0);
 
-                ui.horizontal_top(|ui| {
-                    let gutter_height = self.last_content_height.max(20.0);
-                    let (gutter_rect, _) = ui.allocate_exact_size(egui::vec2(gutter_width, gutter_height), egui::Sense::hover());
-                    let line_color = egui::Color32::from_rgb(0xff, 0xff, 0xff);
-                    let (divider_rect, _) = ui.allocate_exact_size(egui::vec2(1.0, gutter_height), egui::Sense::hover());
-                    ui.painter().vline(divider_rect.center().x, divider_rect.y_range(), (1.0, line_color));
+            ui.horizontal_top(|ui| {
+                let gutter_height = editor_height.max(20.0);
+                let (gutter_rect, _) = ui.allocate_exact_size(egui::vec2(gutter_width, gutter_height), egui::Sense::hover());
+                let line_color = egui::Color32::from_rgb(0xff, 0xff, 0xff);
+                let (divider_rect, _) = ui.allocate_exact_size(egui::vec2(1.0, gutter_height), egui::Sense::hover());
+                ui.painter().vline(divider_rect.center().x, divider_rect.y_range(), (1.0, line_color));
 
-                    let mut editor_output_opt = None;
-                    egui::Frame::new().inner_margin(egui::Margin::symmetric(EDITOR_LEFT_PADDING as i8, 0)).show(ui, |ui| {
-                        ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
-                        let highlight_syntax = self.code.len() <= SYNTAX_HIGHLIGHT_LIMIT_BYTES;
-                        let mut layouter = {
-                            let theme = self.theme.clone();
-                            let language = syntax_language_for_path(self.file_path.as_deref());
-                            let search_matches = if self.search_bar_open { matches.clone() } else { Vec::new() };
-                            let active_match_index = self.search_match_index;
-                            move |ui: &egui::Ui, text: &dyn egui::TextBuffer, _wrap_width: f32| {
-                                let mut job = if highlight_syntax {
-                                    egui_extras::syntax_highlighting::highlight(ui.ctx(), &ui.ctx().style_of(egui::Theme::Light), &theme, text.as_str(), language)
-                                } else {
-                                    let mut job = egui::text::LayoutJob::default();
-                                    job.append(
-                                        text.as_str(),
-                                        0.0,
-                                        egui::TextFormat {
-                                            font_id: egui::FontId::new(EDITOR_FONT_SIZE, egui::FontFamily::Monospace),
-                                            color: ui.visuals().text_color(),
-                                            ..Default::default()
-                                        },
-                                    );
-                                    job
-                                };
-                                highlight_search_matches(&mut job, &search_matches, active_match_index);
-                                for section in &mut job.sections {
-                                    section.format.font_id.size = EDITOR_FONT_SIZE;
-                                }
-                                job.wrap.max_width = f32::INFINITY;
-                                job.wrap.break_anywhere = false;
-                                job.keep_trailing_whitespace = true;
-                                ui.fonts_mut(|fonts| fonts.layout_job(job))
+                let mut editor_output_opt = None;
+                egui::Frame::new().inner_margin(egui::Margin::symmetric(EDITOR_LEFT_PADDING as i8, 0)).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing = egui::vec2(0.0, 0.0);
+                    let highlight_syntax = self.code.len() <= SYNTAX_HIGHLIGHT_LIMIT_BYTES;
+                    let mut layouter = {
+                        let theme = self.theme.clone();
+                        let language = syntax_language_for_path(self.file_path.as_deref());
+                        let search_matches = if self.search_bar_open { matches.clone() } else { Vec::new() };
+                        let active_match_index = self.search_match_index;
+                        move |ui: &egui::Ui, text: &dyn egui::TextBuffer, _wrap_width: f32| {
+                            let mut job = if highlight_syntax {
+                                egui_extras::syntax_highlighting::highlight(ui.ctx(), &ui.ctx().style_of(egui::Theme::Light), &theme, text.as_str(), language)
+                            } else {
+                                let mut job = egui::text::LayoutJob::default();
+                                job.append(
+                                    text.as_str(),
+                                    0.0,
+                                    egui::TextFormat {
+                                        font_id: egui::FontId::new(EDITOR_FONT_SIZE, egui::FontFamily::Monospace),
+                                        color: ui.visuals().text_color(),
+                                        ..Default::default()
+                                    },
+                                );
+                                job
+                            };
+                            highlight_search_matches(&mut job, &search_matches, active_match_index);
+                            for section in &mut job.sections {
+                                section.format.font_id.size = EDITOR_FONT_SIZE;
                             }
-                        };
-                        let scroll_output = egui::ScrollArea::horizontal().id_salt("editor_horizontal_scroll").scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded).show(ui, |ui| {
-                            let output = egui::TextEdit::multiline(&mut self.code).id(egui::Id::new("code_editor")).font(egui::TextStyle::Monospace).code_editor().desired_width(f32::INFINITY).frame(egui::Frame::NONE).lock_focus(true).layouter(&mut layouter).show(ui);
-                            if output.response.changed() {
-                                self.cached_line_count = output.galley.rows.len().max(1);
-                            }
-                            let content_width = output.galley.intrinsic_size().x;
-                            let viewport_width = output.text_clip_rect.width();
-                            if content_width > viewport_width + 1.0 {
-                                ui.set_min_width(content_width);
-                            }
-                            output
-                        });
-                        let output = scroll_output.inner;
-                        if output.response.dragged_by(egui::PointerButton::Primary) {
-                            let pointer_pos = ctx.input(|input| input.pointer.interact_pos());
-                            if let Some(pointer_pos) = pointer_pos {
-                                let edge_width = 24.0;
-                                let direction = if pointer_pos.x >= scroll_output.inner_rect.right() - edge_width {
-                                    1.0
-                                } else if pointer_pos.x <= scroll_output.inner_rect.left() + edge_width {
-                                    -1.0
-                                } else {
-                                    0.0
-                                };
-                                if direction != 0.0 {
-                                    let max_offset = (scroll_output.content_size.x - scroll_output.inner_rect.width()).max(0.0);
-                                    let step = (ctx.input(|input| input.stable_dt) * 720.0).clamp(8.0, 36.0);
-                                    let mut state = scroll_output.state;
-                                    let previous_offset = state.offset.x;
-                                    state.offset.x = (state.offset.x + direction * step).clamp(0.0, max_offset);
-                                    if state.offset.x != previous_offset {
-                                        state.store(&ctx, scroll_output.id);
-                                        ctx.request_repaint();
-                                    }
-                                }
-                            }
+                            job.wrap.max_width = f32::INFINITY;
+                            job.wrap.break_anywhere = false;
+                            job.keep_trailing_whitespace = true;
+                            ui.fonts_mut(|fonts| fonts.layout_job(job))
                         }
-                        editor_output_opt = Some(output);
+                    };
+                    let editor_width = ui.available_width();
+                    let scroll_output = egui::ScrollArea::both().id_salt("editor_horizontal_scroll").max_width(editor_width).max_height(editor_height).auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded).show(ui, |ui| {
+                        let output = egui::TextEdit::multiline(&mut self.code).id(egui::Id::new("code_editor")).font(egui::TextStyle::Monospace).code_editor().desired_width(f32::INFINITY).frame(egui::Frame::NONE).lock_focus(true).layouter(&mut layouter).show(ui);
+                        if output.response.changed() {
+                            self.cached_line_count = output.galley.rows.len().max(1);
+                        }
+                        let content_width = output.galley.intrinsic_size().x;
+                        let viewport_width = output.text_clip_rect.width();
+                        if content_width > viewport_width + 1.0 {
+                            ui.set_min_width(content_width);
+                        }
+                        output
                     });
-
-                    if let Some(output) = editor_output_opt.as_ref() {
-                        self.last_content_height = output.galley.size().y.max(200.0);
-                        let adjusted_gutter = egui::Rect::from_min_size(egui::pos2(gutter_rect.min.x, output.galley_pos.y), egui::vec2(gutter_width, self.last_content_height));
-                        draw_active_line(&ctx, ui, adjusted_gutter, output);
-                        draw_line_numbers(&ctx, ui, adjusted_gutter, output, count, &editor_font);
-                        if let Some((start, end)) = find_target.filter(|_| find_action != Some(0)) {
-                            let start_char = self.code[..start].chars().count();
-                            let end_char = self.code[..end].chars().count();
-                            let editor_id = egui::Id::new("code_editor");
-                            if let Some(mut state) = egui::TextEdit::load_state(&ctx, editor_id) {
-                                state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(start_char), CCursor::new(end_char))));
-                                state.store(&ctx, editor_id);
-                                if keep_search_focus.is_none() {
-                                    output.response.request_focus();
-                                }
-                                if let Some(row) = output.galley.rows.get(output.galley.layout_from_cursor(CCursor::new(start_char)).row) {
-                                    let row_rect = row.rect().translate(output.galley_pos.to_vec2());
-                                    if keep_search_focus.is_none() {
-                                        ui.scroll_to_rect(row_rect, Some(egui::Align::Center));
-                                    }
+                    let output = scroll_output.inner;
+                    if output.response.dragged_by(egui::PointerButton::Primary) {
+                        let pointer_pos = ctx.input(|input| input.pointer.interact_pos());
+                        if let Some(pointer_pos) = pointer_pos {
+                            let edge_width = 24.0;
+                            let direction = if pointer_pos.x >= scroll_output.inner_rect.right() - edge_width {
+                                1.0
+                            } else if pointer_pos.x <= scroll_output.inner_rect.left() + edge_width {
+                                -1.0
+                            } else {
+                                0.0
+                            };
+                            if direction != 0.0 {
+                                let max_offset = (scroll_output.content_size.x - scroll_output.inner_rect.width()).max(0.0);
+                                let step = (ctx.input(|input| input.stable_dt) * 720.0).clamp(8.0, 36.0);
+                                let mut state = scroll_output.state;
+                                let previous_offset = state.offset.x;
+                                state.offset.x = (state.offset.x + direction * step).clamp(0.0, max_offset);
+                                if state.offset.x != previous_offset {
+                                    state.store(&ctx, scroll_output.id);
+                                    ctx.request_repaint();
                                 }
                             }
                         }
-                        if ui.memory(|memory| memory.focused().is_none()) && keep_search_focus.is_none() {
-                            output.response.request_focus();
-                        }
-                        if let Some(target_char) = goto_target {
-                            let editor_id = egui::Id::new("code_editor");
-                            if let Some(mut state) = egui::TextEdit::load_state(&ctx, editor_id) {
-                                let clamped = target_char.min(self.code.chars().count());
-                                state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(clamped))));
-                                state.store(&ctx, editor_id);
+                    }
+                    editor_output_opt = Some(output);
+                });
+
+                if let Some(output) = editor_output_opt.as_ref() {
+                    draw_active_line(&ctx, ui, gutter_rect, output);
+                    draw_line_numbers(&ctx, ui, gutter_rect, output, count, &editor_font);
+                    if let Some((start, end)) = find_target.filter(|_| find_action != Some(0)) {
+                        let start_char = self.code[..start].chars().count();
+                        let end_char = self.code[..end].chars().count();
+                        let editor_id = egui::Id::new("code_editor");
+                        if let Some(mut state) = egui::TextEdit::load_state(&ctx, editor_id) {
+                            state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(start_char), CCursor::new(end_char))));
+                            state.store(&ctx, editor_id);
+                            if keep_search_focus.is_none() {
                                 output.response.request_focus();
-                                if let Some(row) = output.galley.rows.get(output.galley.layout_from_cursor(CCursor::new(clamped)).row) {
-                                    let row_rect = row.rect().translate(output.galley_pos.to_vec2());
+                            }
+                            if let Some(row) = output.galley.rows.get(output.galley.layout_from_cursor(CCursor::new(start_char)).row) {
+                                let row_rect = row.rect().translate(output.galley_pos.to_vec2());
+                                if keep_search_focus.is_none() {
                                     ui.scroll_to_rect(row_rect, Some(egui::Align::Center));
                                 }
                             }
-                            goto_target = None;
-                        }
-                        if ctrl_d {
-                            delete_current_line(&ctx, &mut self.code, output);
-                            self.cached_line_count = line_count(&self.code);
                         }
                     }
-                });
+                    if ui.memory(|memory| memory.focused().is_none()) && keep_search_focus.is_none() {
+                        output.response.request_focus();
+                    }
+                    if let Some(target_char) = goto_target {
+                        let editor_id = egui::Id::new("code_editor");
+                        if let Some(mut state) = egui::TextEdit::load_state(&ctx, editor_id) {
+                            let clamped = target_char.min(self.code.chars().count());
+                            state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(clamped))));
+                            state.store(&ctx, editor_id);
+                            output.response.request_focus();
+                            if let Some(row) = output.galley.rows.get(output.galley.layout_from_cursor(CCursor::new(clamped)).row) {
+                                let row_rect = row.rect().translate(output.galley_pos.to_vec2());
+                                ui.scroll_to_rect(row_rect, Some(egui::Align::Center));
+                            }
+                        }
+                        goto_target = None;
+                    }
+                    if ctrl_d {
+                        delete_current_line(&ctx, &mut self.code, output);
+                        self.cached_line_count = line_count(&self.code);
+                    }
+                }
             });
         });
         if let Some(focus_id) = keep_search_focus {
