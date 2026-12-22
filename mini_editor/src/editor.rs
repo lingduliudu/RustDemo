@@ -716,6 +716,37 @@ impl eframe::App for MiniEditor {
                     let editor_width = ui.available_width();
                     let scroll_output = egui::ScrollArea::both().id_salt("editor_horizontal_scroll").max_width(editor_width).max_height(editor_height).auto_shrink([false, false]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded).show(ui, |ui| {
                         let output = egui::TextEdit::multiline(&mut self.code).id(egui::Id::new("code_editor")).font(egui::TextStyle::Monospace).code_editor().desired_width(f32::INFINITY).frame(egui::Frame::NONE).lock_focus(true).layouter(&mut layouter).show(ui);
+                        if let Some(target_char) = goto_target.take() {
+                            let clamped = target_char.min(self.code.chars().count());
+                            let editor_id = egui::Id::new("code_editor");
+                            if let Some(mut state) = egui::TextEdit::load_state(&ctx, editor_id) {
+                                state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(clamped))));
+                                state.store(&ctx, editor_id);
+                                output.response.request_focus();
+                                if let Some(row) = output.galley.rows.get(output.galley.layout_from_cursor(CCursor::new(clamped)).row) {
+                                    let row_rect = row.rect().translate(output.galley_pos.to_vec2());
+                                    ui.scroll_to_rect(row_rect, Some(egui::Align::Center));
+                                }
+                            }
+                        }
+                        if let Some((start, end)) = find_target.filter(|_| find_action != Some(0)) {
+                            let start_char = self.code[..start].chars().count();
+                            let end_char = self.code[..end].chars().count();
+                            let editor_id = egui::Id::new("code_editor");
+                            if let Some(mut state) = egui::TextEdit::load_state(&ctx, editor_id) {
+                                state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(start_char), CCursor::new(end_char))));
+                                state.store(&ctx, editor_id);
+                                if keep_search_focus.is_none() {
+                                    output.response.request_focus();
+                                }
+                                if let Some(row) = output.galley.rows.get(output.galley.layout_from_cursor(CCursor::new(start_char)).row) {
+                                    let row_rect = row.rect().translate(output.galley_pos.to_vec2());
+                                    if keep_search_focus.is_none() {
+                                        ui.scroll_to_rect(row_rect, Some(egui::Align::Center));
+                                    }
+                                }
+                            }
+                        }
                         if output.response.changed() {
                             self.cached_line_count = output.galley.rows.len().max(1);
                         }
@@ -757,40 +788,8 @@ impl eframe::App for MiniEditor {
                 if let Some(output) = editor_output_opt.as_ref() {
                     draw_active_line(&ctx, ui, gutter_rect, output);
                     draw_line_numbers(&ctx, ui, gutter_rect, output, count, &editor_font);
-                    if let Some((start, end)) = find_target.filter(|_| find_action != Some(0)) {
-                        let start_char = self.code[..start].chars().count();
-                        let end_char = self.code[..end].chars().count();
-                        let editor_id = egui::Id::new("code_editor");
-                        if let Some(mut state) = egui::TextEdit::load_state(&ctx, editor_id) {
-                            state.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(start_char), CCursor::new(end_char))));
-                            state.store(&ctx, editor_id);
-                            if keep_search_focus.is_none() {
-                                output.response.request_focus();
-                            }
-                            if let Some(row) = output.galley.rows.get(output.galley.layout_from_cursor(CCursor::new(start_char)).row) {
-                                let row_rect = row.rect().translate(output.galley_pos.to_vec2());
-                                if keep_search_focus.is_none() {
-                                    ui.scroll_to_rect(row_rect, Some(egui::Align::Center));
-                                }
-                            }
-                        }
-                    }
                     if ui.memory(|memory| memory.focused().is_none()) && keep_search_focus.is_none() {
                         output.response.request_focus();
-                    }
-                    if let Some(target_char) = goto_target {
-                        let editor_id = egui::Id::new("code_editor");
-                        if let Some(mut state) = egui::TextEdit::load_state(&ctx, editor_id) {
-                            let clamped = target_char.min(self.code.chars().count());
-                            state.cursor.set_char_range(Some(CCursorRange::one(CCursor::new(clamped))));
-                            state.store(&ctx, editor_id);
-                            output.response.request_focus();
-                            if let Some(row) = output.galley.rows.get(output.galley.layout_from_cursor(CCursor::new(clamped)).row) {
-                                let row_rect = row.rect().translate(output.galley_pos.to_vec2());
-                                ui.scroll_to_rect(row_rect, Some(egui::Align::Center));
-                            }
-                        }
-                        goto_target = None;
                     }
                     if ctrl_d {
                         delete_current_line(&ctx, &mut self.code, output);
