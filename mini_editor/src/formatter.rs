@@ -2,11 +2,7 @@ use std::path::Path;
 
 /// 格式化入口：根据文件名后缀决定格式化器
 pub fn format_code(path: Option<&Path>, code: &str) -> Result<String, String> {
-    let ext = path
-        .and_then(|p| p.extension())
-        .and_then(|s| s.to_str())
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let ext = path.and_then(|p| p.extension()).and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
 
     if code.trim().is_empty() {
         return Err("文件内容为空".to_string());
@@ -55,8 +51,7 @@ fn is_likely_xml(s: &str) -> bool {
 pub fn format_json(input: &str) -> Result<String, String> {
     // 优先用 serde_json，如果没有依赖会编译报错，提示用户加依赖
     // 如果你不想加依赖，把下面注释掉用手写版
-    let v: serde_json::Value =
-        serde_json::from_str(input).map_err(|e| format!("JSON 解析失败: {}", e))?;
+    let v: serde_json::Value = serde_json::from_str(input).map_err(|e| format!("JSON 解析失败: {}", e))?;
     serde_json::to_string_pretty(&v).map_err(|e| format!("格式化失败: {}", e))
 }
 
@@ -269,10 +264,7 @@ pub fn format_xml(input: &str) -> Result<String, String> {
     }
 
     if !stack.is_empty() {
-        return Err(format!(
-            "XML 解析失败：标签 <{}> 未闭合",
-            stack.last().unwrap()
-        ));
+        return Err(format!("XML 解析失败：标签 <{}> 未闭合", stack.last().unwrap()));
     }
 
     Ok(out.trim_end().to_string() + "\n")
@@ -297,8 +289,6 @@ fn extract_tag_name(tag: &str) -> String {
     if s.ends_with('?') {
         s = &s[..s.len() - 1];
     }
-    let end = s
-        .find(|c: char| c.is_whitespace() || c == '/' || c == '>')
-        .unwrap_or(s.len());
+    let end = s.find(|c: char| c.is_whitespace() || c == '/' || c == '>').unwrap_or(s.len());
     s[..end].trim().to_string()
 }

@@ -211,13 +211,7 @@ fn highlight_search_matches(job: &mut LayoutJob, matches: &[(usize, usize)], act
 // 使用同步的 ImageSource::Texture，避免 egui 异步加载器未注册 PNG 解码器导致显示占位色块。
 fn load_icons(ctx: &egui::Context) -> HashMap<&'static str, egui::TextureHandle> {
     let mut icons = HashMap::new();
-    for (name, bytes) in [
-        ("previous_32.png", include_bytes!("../assets/previous_32.png").as_slice()),
-        ("next_32.png", include_bytes!("../assets/next_32.png").as_slice()),
-        ("cancel_32.png", include_bytes!("../assets/cancel_32.png").as_slice()),
-        ("replace_32.png", include_bytes!("../assets/replace_32.png").as_slice()),
-        ("replace_all_32.png", include_bytes!("../assets/replace_all_32.png").as_slice()),
-    ] {
+    for (name, bytes) in [("previous_32.png", include_bytes!("../assets/previous_32.png").as_slice()), ("next_32.png", include_bytes!("../assets/next_32.png").as_slice()), ("cancel_32.png", include_bytes!("../assets/cancel_32.png").as_slice()), ("replace_32.png", include_bytes!("../assets/replace_32.png").as_slice()), ("replace_all_32.png", include_bytes!("../assets/replace_all_32.png").as_slice())] {
         if let Some(color_image) = decode_png(bytes) {
             let handle = ctx.load_texture(name, color_image, Default::default());
             icons.insert(name, handle);
@@ -692,15 +686,7 @@ impl eframe::App for MiniEditor {
                                 egui_extras::syntax_highlighting::highlight(ui.ctx(), &ui.ctx().style_of(egui::Theme::Light), &theme, text.as_str(), language)
                             } else {
                                 let mut job = egui::text::LayoutJob::default();
-                                job.append(
-                                    text.as_str(),
-                                    0.0,
-                                    egui::TextFormat {
-                                        font_id: egui::FontId::new(EDITOR_FONT_SIZE, egui::FontFamily::Monospace),
-                                        color: ui.visuals().text_color(),
-                                        ..Default::default()
-                                    },
-                                );
+                                job.append(text.as_str(), 0.0, egui::TextFormat { font_id: egui::FontId::new(EDITOR_FONT_SIZE, egui::FontFamily::Monospace), color: ui.visuals().text_color(), ..Default::default() });
                                 job
                             };
                             highlight_search_matches(&mut job, &search_matches, active_match_index);

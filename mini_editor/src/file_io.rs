@@ -8,10 +8,7 @@ pub(crate) fn try_load_file(path: &Path) -> Option<String> {
 
 fn decode_text(bytes: &[u8]) -> String {
     if let Some((encoding, bom_length)) = encoding_rs::Encoding::for_bom(bytes) {
-        return encoding
-            .decode_without_bom_handling(&bytes[bom_length..])
-            .0
-            .into_owned();
+        return encoding.decode_without_bom_handling(&bytes[bom_length..]).0.into_owned();
     }
 
     if let Ok(text) = std::str::from_utf8(bytes) {
