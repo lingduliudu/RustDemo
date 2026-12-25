@@ -1,4 +1,9 @@
-import { Button, HorizontalBox, VerticalBox, LineEdit } from "std-widgets.slint";
+import {
+    Button,
+    HorizontalBox,
+    VerticalBox,
+    LineEdit,
+} from "std-widgets.slint";
 
 export component App inherits Window {
     title: "连点器";
@@ -9,29 +14,81 @@ export component App inherits Window {
     out property <length> win-h: self.height;
     background: #1a1a1e;
     in-out property <bool> running: false;
+    in-out property <bool> hotkey-enabled: true;
     in-out property <[string]> keys: ["a", "s", "d"];
     in-out property <string> status: "已停止";
     callback toggle-running();
+    callback set-hotkey-enabled(bool);
     callback update-key(int, string);
+
     VerticalBox {
         padding: 20px;
         spacing: 13px;
         alignment: start;
-        Text { text: "连点器"; font-size: 15px; font-weight: 500; color: white; }
-        for i in 3 : HorizontalBox {
+
+        Text {
+            text: "连点器";
+            font-size: 15px;
+            font-weight: 500;
+            color: white;
+        }
+
+        for i in 3: HorizontalBox {
             spacing: 10px;
-            Text { text: "按键 " + (i + 1) + ":"; color: white; vertical-alignment: center; }
+
+            Text {
+                text: "按键 " + (i + 1) + ":";
+                color: white;
+                vertical-alignment: center;
+            }
+
             LineEdit {
                 text: root.keys[i];
                 placeholder-text: "仅支持 a / s / d / z / x";
                 edited => { root.update-key(i, self.text); }
             }
         }
-        Button {
-            text: root.running ? "停止" : "开始";
-            primary: true;
-            clicked => { root.toggle-running(); }
+        HorizontalBox {
+            spacing: 10px;
+            Rectangle {
+                width: 40px;
+                height: 40px;
+                Rectangle {
+                    width: 40px;
+                    height: 40px;
+                    border-radius: 4px;
+                    border-width: 1px;
+                    border-color: #52525b;
+                    background: root.hotkey-enabled ? #087f8c : #b5b6b1d8;
+                    Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: root.hotkey-enabled ? "✓" : "✗";
+                        color: white;
+                        font-size: 20px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+                TouchArea {
+                    width: parent.width;
+                    height: parent.height;
+                    clicked => {
+                        root.hotkey-enabled = !root.hotkey-enabled;
+                        root.set-hotkey-enabled(root.hotkey-enabled);
+                    }
+                }
+            }
+            Button {
+                text: root.running ? "停止" : "开始";
+                primary: true;
+                width: 215px;
+                colorize-icon: true;
+                height: 40px;
+                clicked => { root.toggle-running(); }
+            }
         }
+
         Text {
             text: "状态: " + root.status;
             color: root.running ? #4ade80 : #f87171;

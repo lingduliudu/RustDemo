@@ -27,6 +27,9 @@ fn vk_of(c: char) -> u16 {
 struct HookState {
     keys: Arc<Mutex<Vec<Option<char>>>>,
     held: Arc<Mutex<HashMap<char, bool>>>,
+    hotkey_pressed: AtomicBool,
+    hotkey_enabled: AtomicBool,
+    toggle_requested: AtomicBool,
 }
 static HOOK_STATE: OnceLock<Arc<HookState>> = OnceLock::new();
 // 只观察不拦截的钩子: 永远走 CallNextHookEx, 从不 return 1, 不吞按键
@@ -35,6 +38,23 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
         let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
         let injected = kb.flags.0 & LLKHF_INJECTED.0 != 0;
         if !injected {
+            if kb.vkCode == 0xC0 {
+                if let Some(state) = HOOK_STATE.get() {
+                    match wparam.0 as u32 {
+                        WM_KEYDOWN | WM_SYSKEYDOWN => {
+                            if !state.hotkey_pressed.swap(true, Ordering::SeqCst) {
+                                if state.hotkey_enabled.load(Ordering::SeqCst) {
+                                    state.toggle_requested.store(true, Ordering::SeqCst);
+                                }
+                            }
+                        }
+                        WM_KEYUP | WM_SYSKEYUP => {
+                            state.hotkey_pressed.store(false, Ordering::SeqCst);
+                        }
+                        _ => {}
+                    }
+                }
+            }
             if let Some(c) = match kb.vkCode {
                 0x41 => Some('a'),
                 0x53 => Some('s'),
@@ -91,6 +111,58 @@ fn send_click(c: char) {
         let _ = SendInput(&mut up, std::mem::size_of::<INPUT>() as i32);
     }
 }
+fn toggle_running(
+    ui: &App,
+    running: &Arc<AtomicBool>,
+    keys: &Arc<Mutex<Vec<Option<char>>>>,
+    held: &Arc<Mutex<HashMap<char, bool>>>,
+) {
+    if running.load(Ordering::SeqCst) {
+        running.store(false, Ordering::SeqCst);
+        ui.set_running(false);
+        ui.set_status("已停止".into());
+        return;
+    }
+    running.store(true, Ordering::SeqCst);
+    ui.set_running(true);
+    ui.set_status("监听中: 按住输入框中的按键即连点".into());
+    let r = running.clone();
+    let k = keys.clone();
+    let h = held.clone();
+    thread::spawn(move || {
+        let mut last_click: HashMap<char, Instant> = HashMap::new();
+        let mut prev_held: HashMap<char, bool> = HashMap::new();
+        while r.load(Ordering::SeqCst) {
+            let snapshot = k.lock().unwrap().clone();
+            for key in snapshot.into_iter().flatten() {
+                // 抬起判定: 直接读钩子记的真实状态, 抬起后不再多点
+                let is_held = h.lock().unwrap().get(&key).copied().unwrap_or(false);
+                if !is_held {
+                    prev_held.insert(key, false);
+                    last_click.remove(&key);
+                    continue;
+                }
+                let now = Instant::now();
+                let first = !prev_held.get(&key).copied().unwrap_or(false);
+                let due = last_click
+                    .get(&key)
+                    .map(|t| now.duration_since(*t).as_millis() >= INTERVAL_MS as u128)
+                    .unwrap_or(true);
+                if first || due {
+                    // 发之前再验一次: 万一你正好在这 2ms 里抬起了, 就不发这一下
+                    if !h.lock().unwrap().get(&key).copied().unwrap_or(false) {
+                        prev_held.insert(key, false);
+                        continue;
+                    }
+                    send_click(key);
+                    last_click.insert(key, now);
+                }
+                prev_held.insert(key, true);
+            }
+            thread::sleep(Duration::from_millis(2));
+        }
+    });
+}
 fn main() -> Result<(), slint::PlatformError> {
     let ui = App::new()?;
     let keys = Arc::new(Mutex::new(vec![Some('a'), Some('s'), Some('d')]));
@@ -100,6 +172,9 @@ fn main() -> Result<(), slint::PlatformError> {
         .set(Arc::new(HookState {
             keys: keys.clone(),
             held: held.clone(),
+            hotkey_pressed: AtomicBool::new(false),
+            hotkey_enabled: AtomicBool::new(true),
+            toggle_requested: AtomicBool::new(false),
         }))
         .ok();
     thread::spawn(|| unsafe {
@@ -124,57 +199,45 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
     let running2 = running.clone();
-    let keys3 = keys.clone();
+    let keys2 = keys.clone();
     let held2 = held.clone();
     let ui_weak = ui.as_weak();
     ui.on_toggle_running(move || {
         let Some(ui) = ui_weak.upgrade() else { return };
-        if running2.load(Ordering::SeqCst) {
-            running2.store(false, Ordering::SeqCst);
-            ui.set_running(false);
-            ui.set_status("已停止".into());
-            return;
-        }
-        running2.store(true, Ordering::SeqCst);
-        ui.set_running(true);
-        ui.set_status("监听中: 按住输入框中的按键即连点".into());
-        let r = running2.clone();
-        let k = keys3.clone();
-        let h = held2.clone();
-        thread::spawn(move || {
-            let mut last_click: HashMap<char, Instant> = HashMap::new();
-            let mut prev_held: HashMap<char, bool> = HashMap::new();
-            while r.load(Ordering::SeqCst) {
-                let snapshot = k.lock().unwrap().clone();
-                for key in snapshot.into_iter().flatten() {
-                    // 抬起判定: 直接读钩子记的真实状态, 没有 600ms 桥接, 抬起后不再多点
-                    let is_held = h.lock().unwrap().get(&key).copied().unwrap_or(false);
-                    if !is_held {
-                        prev_held.insert(key, false);
-                        last_click.remove(&key);
-                        continue;
-                    }
-                    let now = Instant::now();
-                    let first = !prev_held.get(&key).copied().unwrap_or(false);
-                    let due = last_click
-                        .get(&key)
-                        .map(|t| now.duration_since(*t).as_millis() >= INTERVAL_MS as u128)
-                        .unwrap_or(true);
-                    if first || due {
-                        // 发之前再验一次: 万一你正好在这 2ms 里抬起了, 就不发这一下
-                        if !h.lock().unwrap().get(&key).copied().unwrap_or(false) {
-                            prev_held.insert(key, false);
-                            continue;
-                        }
-                        send_click(key);
-                        last_click.insert(key, now);
-                    }
-                    prev_held.insert(key, true);
-                }
-                thread::sleep(Duration::from_millis(2));
-            }
-        });
+        toggle_running(&ui, &running2, &keys2, &held2);
     });
+    let hotkey_state = HOOK_STATE.get().unwrap().clone();
+    let checkbox_hotkey_state = hotkey_state.clone();
+    ui.on_set_hotkey_enabled(move |enabled| {
+        checkbox_hotkey_state
+            .hotkey_enabled
+            .store(enabled, Ordering::SeqCst);
+        if !enabled {
+            checkbox_hotkey_state
+                .toggle_requested
+                .store(false, Ordering::SeqCst);
+        }
+    });
+    let hotkey_ui = ui.as_weak();
+    let hotkey_running = running.clone();
+    let hotkey_keys = keys.clone();
+    let hotkey_held = held.clone();
+    let _hotkey_timer = slint::Timer::default();
+    _hotkey_timer.start(
+        slint::TimerMode::Repeated,
+        Duration::from_millis(10),
+        move || {
+            if hotkey_state.hotkey_enabled.load(Ordering::SeqCst)
+                && hotkey_state.toggle_requested.swap(false, Ordering::SeqCst)
+            {
+                if let Some(ui) = hotkey_ui.upgrade() {
+                    toggle_running(&ui, &hotkey_running, &hotkey_keys, &hotkey_held);
+                }
+            } else if !hotkey_state.hotkey_enabled.load(Ordering::SeqCst) {
+                hotkey_state.toggle_requested.store(false, Ordering::SeqCst);
+            }
+        },
+    );
     // 设置居中
     let win_w = ui.get_win_w();
     let win_h = ui.get_win_h();
